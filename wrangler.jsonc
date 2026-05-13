@@ -1,0 +1,60 @@
+/**
+ * For more details on how to configure Wrangler, refer to:
+ * https://developers.cloudflare.com/workers/wrangler/configuration/
+ */
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "ticktick-mcp",
+	"main": "src/index.ts",
+	"compatibility_date": "2025-03-10",
+	"compatibility_flags": ["nodejs_compat"],
+
+	// Custom domain — Cloudflare provisions DNS + cert automatically when the zone is on Cloudflare.
+	"routes": [
+		{
+			"pattern": "ticktick-mcp.matta.family",
+			"custom_domain": true
+		}
+	],
+
+	"vars": {
+		// Bootstrap: leave empty for the first deploy. After your first successful OAuth round-trip,
+		// copy the printed sha256(access_token) hex here and redeploy to lock the server to your account.
+		"OWNER_ACCESS_TOKEN_HASH": "cb27e1e3df9856613b9a3d7d35ac92aa0e5998febf5ebf94c1ae5f971a290415"
+	},
+
+	/**
+	 * Secrets set via `wrangler secret put`:
+	 *   TICKTICK_CLIENT_ID
+	 *   TICKTICK_CLIENT_SECRET
+	 *   COOKIE_ENCRYPTION_KEY     (random 32-byte hex; openssl rand -hex 32)
+	 */
+
+	"migrations": [
+		{
+			"new_sqlite_classes": ["TickTickMCP"],
+			"tag": "v1"
+		}
+	],
+	"durable_objects": {
+		"bindings": [
+			{
+				"class_name": "TickTickMCP",
+				"name": "MCP_OBJECT"
+			}
+		]
+	},
+	"kv_namespaces": [
+		{
+			"binding": "OAUTH_KV",
+			"id": "eee813ef09db49f18124984f9bd60388"
+		}
+	],
+	"observability": {
+		"enabled": true
+	},
+	"dev": {
+		"port": 8787
+	},
+	"upload_source_maps": true
+}

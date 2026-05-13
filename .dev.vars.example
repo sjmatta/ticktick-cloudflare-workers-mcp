@@ -1,0 +1,3 @@
+TICKTICK_CLIENT_ID=<your TickTick app client id>
+TICKTICK_CLIENT_SECRET=<your TickTick app client secret>
+COOKIE_ENCRYPTION_KEY=<random 32-byte hex; openssl rand -hex 32>
