@@ -1,43 +1,14 @@
-# TickTick MCP
+# ticktick-mcp
 
-A private TickTick MCP server for Claude web (claude.ai), running as a Cloudflare Worker.
+A [TickTick](https://ticktick.com) [MCP](https://modelcontextprotocol.io) server that runs as a Cloudflare Worker and connects to **Claude web** ([claude.ai](https://claude.ai)) as a custom connector.
 
-- Built on the Cloudflare-published `remote-mcp-github-oauth` template (OAuth 2.1 + dynamic client registration + Streamable-HTTP MCP + `McpAgent` Durable Object)
-- Locked to a single TickTick account via SHA-256 hash of the access token
-- 10 tools: project + task CRUD against the TickTick Open API
+- Streamable-HTTP MCP transport at `/mcp`
+- OAuth 2.1 with dynamic client registration (what Claude web requires)
+- Proxies upstream OAuth to TickTick's Open API
+- Single-account lock via SHA-256 hash of the upstream access token
+- 10 tools covering full project + task CRUD
 
-## Endpoint
-
-```
-https://ticktick-mcp.matta.family/mcp
-```
-
-Paste that into Claude web → Settings → Connectors → Add custom connector.
-
-## Setup
-
-1. **Register a TickTick app** at <https://developer.ticktick.com/manage>:
-   - Service URL: `https://ticktick-mcp.matta.family`
-   - OAuth Redirect URL: `https://ticktick-mcp.matta.family/callback`
-   - Copy the Client ID and Client Secret.
-
-2. **Set the two TickTick secrets:**
-   ```sh
-   npx wrangler secret put TICKTICK_CLIENT_ID
-   npx wrangler secret put TICKTICK_CLIENT_SECRET
-   ```
-   (`COOKIE_ENCRYPTION_KEY` is already set.)
-
-3. **Deploy:**
-   ```sh
-   npx wrangler deploy
-   ```
-
-4. **Bootstrap the owner lock** (first run only):
-   - Add the connector in Claude web, complete TickTick OAuth.
-   - `npx wrangler tail` will print `[BOOTSTRAP] owner_access_token_hash = <hex>`.
-   - Paste that hex into `wrangler.jsonc` under `vars.OWNER_ACCESS_TOKEN_HASH`.
-   - `npx wrangler deploy` again. Server is now locked to your account.
+Built on Cloudflare's official [`remote-mcp-github-oauth`](https://github.com/cloudflare/ai/tree/main/demos/remote-mcp-github-oauth) template, with the GitHub upstream swapped for TickTick.
 
 ## Tools
 
@@ -49,24 +20,108 @@ Paste that into Claude web → Settings → Connectors → Add custom connector.
 | `update_project` | Rename / recolor / change view mode |
 | `delete_project` | Delete a list (irreversible) |
 | `get_task` | Get a single task |
-| `create_task` | Create a task (defaults to Inbox if no projectId) |
+| `create_task` | Create a task (defaults to Inbox if no `projectId`) |
 | `update_task` | Update fields on a task |
 | `complete_task` | Mark a task complete |
 | `delete_task` | Delete a task |
 
-## Files
+The TickTick Open API only exposes active tasks — there's no documented endpoint for searching completed tasks, habits, focus sessions, or the v2-only features. If you need those, see [karbassi/mcp-ticktick](https://github.com/karbassi/mcp-ticktick) (stdio, local only).
 
-- `src/index.ts` — MCP server class (`TickTickMCP`) + OAuth provider wiring
-- `src/ticktick-handler.ts` — TickTick OAuth 2.0 client and approval flow
-- `src/clients/ticktick.ts` — Typed TickTick Open API client
-- `src/workers-oauth-utils.ts` — From the Cloudflare template; CSRF + session-bound state
-- `src/types.ts` — `Props` type (encrypted into the OAuth grant)
-- `src/env.d.ts` — Ambient declarations for secrets
+## Deploy your own
 
-## Local dev
+### 1. Prerequisites
+- A Cloudflare account (free tier is enough).
+- A TickTick account.
+- `npm` and `wrangler` CLI: `npm install`.
+- A domain on Cloudflare *(optional — you can use a `*.workers.dev` URL instead; see below)*.
+
+### 2. Register a TickTick app
+Go to <https://developer.ticktick.com/manage> → **+ App Name**. Fill in:
+- **Service URL**: whatever you want (cosmetic)
+- **OAuth Redirect URL**: `https://<your-worker-url>/callback`
+  - For a custom domain: `https://ticktick.example.com/callback`
+  - For workers.dev: `https://ticktick-mcp.<your-subdomain>.workers.dev/callback`
+
+Copy the **Client ID** and **Client Secret**.
+
+### 3. Edit `wrangler.jsonc`
+- Change `name` to whatever you want the Worker to be called.
+- Either update the `routes` block to your custom domain, or **delete it** and rely on the default `*.workers.dev` URL.
+- Leave `vars.OWNER_ACCESS_TOKEN_HASH` as `""` for the first deploy — the bootstrap below will seed it.
+
+### 4. Create a KV namespace and wire it up
+```sh
+npx wrangler kv namespace create OAUTH_KV
+# Copy the printed id into wrangler.jsonc → kv_namespaces[0].id
+```
+
+### 5. Set secrets
+```sh
+npx wrangler secret put TICKTICK_CLIENT_ID
+npx wrangler secret put TICKTICK_CLIENT_SECRET
+npx wrangler secret put COOKIE_ENCRYPTION_KEY   # paste output of: openssl rand -hex 32
+```
+
+### 6. Deploy
+```sh
+npx wrangler deploy
+```
+
+### 7. Bootstrap the owner lock (first run only)
+1. In [Claude → Settings → Connectors](https://claude.ai/settings/connectors), click **Add custom connector** and paste `https://<your-worker-url>/mcp`.
+2. Complete the TickTick OAuth flow that pops up.
+3. In another terminal: `npx wrangler tail`. Watch for:
+   ```
+   [BOOTSTRAP] owner_access_token_hash = <64-char hex>
+   ```
+4. Paste that hex into `wrangler.jsonc` → `vars.OWNER_ACCESS_TOKEN_HASH` and `npx wrangler deploy` once more.
+5. From now on, anyone who completes the OAuth flow with a *different* TickTick account gets a 403.
+
+The hash is a one-way fingerprint, not a credential — it's safe to commit.
+
+## Local development
 
 ```sh
-cp .dev.vars.example .dev.vars  # fill in real values
+cp .dev.vars.example .dev.vars
+# Edit .dev.vars to fill in real client_id, client_secret, cookie key.
 npx wrangler dev
 npx @modelcontextprotocol/inspector http://localhost:8787/mcp
 ```
+
+`.dev.vars` is gitignored.
+
+## Architecture
+
+```
+Claude web  ──OAuth 2.1──▶  Cloudflare Worker  ──OAuth 2.0──▶  TickTick
+                            │
+                            ├─ /authorize, /token, /register, /callback
+                            ├─ /.well-known/oauth-{authorization-server,protected-resource}
+                            └─ /mcp  (Streamable HTTP, McpAgent Durable Object)
+```
+
+The TickTick access token is encrypted into the bearer token that Claude stores, re-injected as `this.props.accessToken` on every MCP request. The Worker itself never sees the token outside of a single request scope.
+
+## Files
+
+| Path | Role |
+|---|---|
+| `src/index.ts` | `TickTickMCP` McpAgent + OAuth provider wiring |
+| `src/ticktick-handler.ts` | Upstream OAuth flow, approval dialog, owner lock |
+| `src/clients/ticktick.ts` | Typed TickTick Open API client |
+| `src/workers-oauth-utils.ts` | CSRF + session-bound state (verbatim from the Cloudflare template) |
+| `src/types.ts` | `Props` shape stored on the OAuth grant |
+| `src/env.d.ts` | Ambient declarations for secrets |
+| `wrangler.jsonc` | Worker config: route, KV, Durable Object, vars |
+
+## TickTick API gotchas baked into the tools
+
+- `priority` accepts only `0` (None), `1` (Low), `3` (Medium), `5` (High). `2` and `4` are invalid.
+- Updating a task uses **POST**, not PATCH/PUT, and the request body must include both `id` and `projectId` (the tool injects them from the path args automatically).
+- A completed task has `status = 2`, but a completed checklist *item* has `status = 1`. Different fields, different enums.
+- Dates use the format `yyyy-MM-dd'T'HH:mm:ssZ`, e.g. `2026-05-13T17:00:00+0000`. The Worker passes these through verbatim.
+- The Inbox isn't a special endpoint — it shows up as a project whose id starts with `inbox`.
+
+## License
+
+MIT. See [LICENSE](./LICENSE).
