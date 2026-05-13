@@ -1,5 +1,8 @@
 // workers-oauth-utils.ts
-// OAuth utility functions with CSRF and state validation security fixes
+// OAuth utility functions with CSRF and state validation security fixes.
+//
+// Verbatim copy from Cloudflare's MCP demos repo (MIT-licensed):
+// https://github.com/cloudflare/ai/blob/main/demos/remote-mcp-github-oauth/src/workers-oauth-utils.ts
 
 import type { AuthRequest, ClientInfo } from "@cloudflare/workers-oauth-provider";
 

@@ -1,14 +1,18 @@
 # ticktick-mcp
 
-A [TickTick](https://ticktick.com) [MCP](https://modelcontextprotocol.io) server that runs as a Cloudflare Worker and connects to **Claude web** ([claude.ai](https://claude.ai)) as a custom connector.
+A thin [TickTick](https://ticktick.com) wrapper around Cloudflare's official remote-MCP template, so you can connect TickTick to **Claude web** ([claude.ai](https://claude.ai)) as a custom connector.
 
-- Streamable-HTTP MCP transport at `/mcp`
-- OAuth 2.1 with dynamic client registration (what Claude web requires)
-- Proxies upstream OAuth to TickTick's Open API
-- Single-account lock via SHA-256 hash of the upstream access token
-- 10 tools covering full project + task CRUD
+Almost all of the hard parts — OAuth 2.1 server, dynamic client registration, the Streamable-HTTP MCP transport, the Durable Object session, the CSRF-protected approval dialog — come from libraries and a template that Cloudflare and Anthropic already wrote. See [Credits](#credits) below.
 
-Built on Cloudflare's official [`remote-mcp-github-oauth`](https://github.com/cloudflare/ai/tree/main/demos/remote-mcp-github-oauth) template, with the GitHub upstream swapped for TickTick.
+What this repo actually contributes:
+
+- TickTick OAuth 2.0 client (HTTP-Basic auth, `tasks:read tasks:write` scope) — `src/ticktick-handler.ts`
+- A typed TickTick Open API client — `src/clients/ticktick.ts`
+- 10 MCP tools for project + task CRUD — `src/index.ts`
+- Single-account owner lock via SHA-256 of the access token (~15 lines)
+- The wrangler config to glue it together
+
+That's it. If you remove those, you're left with the Cloudflare template.
 
 ## Tools
 
@@ -121,6 +125,20 @@ The TickTick access token is encrypted into the bearer token that Claude stores,
 - A completed task has `status = 2`, but a completed checklist *item* has `status = 1`. Different fields, different enums.
 - Dates use the format `yyyy-MM-dd'T'HH:mm:ssZ`, e.g. `2026-05-13T17:00:00+0000`. The Worker passes these through verbatim.
 - The Inbox isn't a special endpoint — it shows up as a project whose id starts with `inbox`.
+
+## Credits
+
+This project is mostly glue. The substance comes from:
+
+- **[Cloudflare `remote-mcp-github-oauth` template](https://github.com/cloudflare/ai/tree/main/demos/remote-mcp-github-oauth)** — scaffold, `wrangler.jsonc` shape, the approval-dialog OAuth flow, and `src/workers-oauth-utils.ts` (which is included verbatim). MIT.
+- **[`@cloudflare/workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider)** — the OAuth 2.1 server with dynamic client registration, PKCE, token issuance/revocation/refresh. This is the piece that makes the server compatible with Claude web's connector flow. MIT.
+- **[`agents`](https://github.com/cloudflare/agents)** — Cloudflare's agent SDK. `McpAgent` (the Durable Object class our `TickTickMCP` extends) and `McpAgent.serve("/mcp")` come from here. MIT.
+- **[`@modelcontextprotocol/sdk`](https://github.com/modelcontextprotocol/typescript-sdk)** — Anthropic's official MCP TypeScript SDK. Provides `McpServer` and tool registration. MIT.
+- **[`hono`](https://hono.dev)** — the tiny router used inside `ticktick-handler.ts`. MIT.
+- **[Cloudflare Workers](https://workers.cloudflare.com)** — the runtime.
+- **[TickTick Open API](https://developer.ticktick.com/docs)** — the upstream this server proxies.
+
+If you're looking for *patterns* to copy rather than this specific server, go straight to those repos — particularly the Cloudflare template, which exists exactly so people can swap GitHub for any OAuth-2-speaking API.
 
 ## License
 
