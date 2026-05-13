@@ -40,6 +40,7 @@ export interface Task {
 	completedTime?: string
 	sortOrder?: number
 	items?: ChecklistItem[]
+	tags?: string[]
 }
 
 export interface Column {
@@ -61,6 +62,7 @@ export interface CreateProjectBody {
 	sortOrder?: number
 	viewMode?: 'list' | 'kanban' | 'timeline'
 	kind?: 'TASK' | 'NOTE'
+	groupId?: string
 }
 
 export type UpdateProjectBody = Partial<CreateProjectBody>
@@ -79,6 +81,7 @@ export interface CreateTaskBody {
 	priority?: 0 | 1 | 3 | 5
 	sortOrder?: number
 	items?: ChecklistItem[]
+	tags?: string[]
 }
 
 export interface UpdateTaskBody extends Partial<CreateTaskBody> {
@@ -87,7 +90,11 @@ export interface UpdateTaskBody extends Partial<CreateTaskBody> {
 }
 
 export class TickTickError extends Error {
-	constructor(public readonly status: number, public readonly path: string, body: string) {
+	constructor(
+		public readonly status: number,
+		public readonly path: string,
+		public readonly body: string,
+	) {
 		super(`TickTick ${path} → ${status}: ${body}`)
 	}
 }
@@ -126,8 +133,10 @@ export class TickTickClient {
 	createProject(body: CreateProjectBody) {
 		return this.req<Project>('POST', '/project', body)
 	}
-	updateProject(id: string, body: UpdateProjectBody) {
-		return this.req<Project>('POST', `/project/${id}`, body)
+	async updateProject(id: string, patch: UpdateProjectBody): Promise<Project> {
+		const current = await this.getProject(id)
+		const merged = { ...current, ...patch, id }
+		return this.req<Project>('POST', `/project/${id}`, merged)
 	}
 	deleteProject(id: string) {
 		return this.req<void>('DELETE', `/project/${id}`)
@@ -139,8 +148,10 @@ export class TickTickClient {
 	createTask(body: CreateTaskBody) {
 		return this.req<Task>('POST', '/task', body)
 	}
-	updateTask(taskId: string, body: UpdateTaskBody) {
-		return this.req<Task>('POST', `/task/${taskId}`, body)
+	async updateTask(taskId: string, projectId: string, patch: Partial<CreateTaskBody>): Promise<Task> {
+		const current = await this.getTask(projectId, taskId)
+		const merged = { ...current, ...patch, id: taskId, projectId }
+		return this.req<Task>('POST', `/task/${taskId}`, merged)
 	}
 	completeTask(projectId: string, taskId: string) {
 		return this.req<void>('POST', `/project/${projectId}/task/${taskId}/complete`)

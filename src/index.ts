@@ -11,13 +11,13 @@ function jsonText(value: unknown) {
 }
 
 function errorText(err: unknown) {
-	const msg =
+	const text =
 		err instanceof TickTickError
-			? err.message
+			? `TickTick API error: ${err.status} ${err.path}\n${err.body || "(no response body)"}`
 			: err instanceof Error
 				? err.message
 				: String(err);
-	return { content: [{ type: "text" as const, text: `Error: ${msg}` }], isError: true };
+	return { content: [{ type: "text" as const, text }], isError: true };
 }
 
 // Priority enum — TickTick rejects 2 and 4.
@@ -42,6 +42,46 @@ const checklistItemSchema = z.object({
 	timeZone: z.string().optional(),
 	sortOrder: z.number().int().optional(),
 });
+
+const taskCreateFields = {
+	title: z.string().min(1),
+	projectId: z.string().optional(),
+	content: z.string().optional(),
+	desc: z.string().optional(),
+	isAllDay: z.boolean().optional(),
+	startDate: ticktickDate.optional(),
+	dueDate: ticktickDate.optional(),
+	timeZone: z.string().optional(),
+	reminders: z.array(z.string()).optional(),
+	repeatFlag: z.string().optional(),
+	priority: priority.optional(),
+	sortOrder: z.number().int().optional(),
+	items: z.array(checklistItemSchema).optional(),
+	tags: z.array(z.string()).optional(),
+};
+
+const taskPatchFields = {
+	title: z.string().optional(),
+	content: z.string().optional(),
+	desc: z.string().optional(),
+	isAllDay: z.boolean().optional(),
+	startDate: ticktickDate.optional(),
+	dueDate: ticktickDate.optional(),
+	timeZone: z.string().optional(),
+	reminders: z.array(z.string()).optional(),
+	repeatFlag: z.string().optional(),
+	priority: priority.optional(),
+	sortOrder: z.number().int().optional(),
+	items: z.array(checklistItemSchema).optional(),
+	tags: z.array(z.string()).optional(),
+};
+
+function summarizeError(err: unknown): string {
+	if (err instanceof TickTickError) {
+		return `${err.status} ${err.path}: ${err.body || "(no body)"}`;
+	}
+	return err instanceof Error ? err.message : String(err);
+}
 
 export class TickTickMCP extends McpAgent<Env, Record<string, never>, Props> {
 	server = new McpServer({
@@ -127,6 +167,12 @@ export class TickTickMCP extends McpAgent<Env, Record<string, never>, Props> {
 					.int()
 					.optional()
 					.describe("Sort order among projects (int64)."),
+				groupId: z
+					.string()
+					.optional()
+					.describe(
+						"Folder id to nest the project under. Folders must already exist — create them in the TickTick app, then read existing groupIds from list_projects.",
+					),
 			},
 			async (input) => {
 				try {
@@ -139,7 +185,7 @@ export class TickTickMCP extends McpAgent<Env, Record<string, never>, Props> {
 
 		this.server.tool(
 			"update_project",
-			"Update fields on an existing TickTick project. Only the fields provided are changed.",
+			"Update fields on an existing TickTick project. Only the fields provided are changed; the rest are preserved (the tool GETs the project first, merges your patch, then POSTs the full record).",
 			{
 				projectId: z.string().describe("Project id to update."),
 				name: z.string().optional(),
@@ -147,6 +193,12 @@ export class TickTickMCP extends McpAgent<Env, Record<string, never>, Props> {
 				viewMode: z.enum(["list", "kanban", "timeline"]).optional(),
 				kind: z.enum(["TASK", "NOTE"]).optional(),
 				sortOrder: z.number().int().optional(),
+				groupId: z
+					.string()
+					.optional()
+					.describe(
+						"Folder id to move the project into. Pass an empty string to move it to the top level.",
+					),
 			},
 			async ({ projectId, ...body }) => {
 				try {
@@ -231,6 +283,10 @@ export class TickTickMCP extends McpAgent<Env, Record<string, never>, Props> {
 					.array(checklistItemSchema)
 					.optional()
 					.describe("Checklist items."),
+				tags: z
+					.array(z.string())
+					.optional()
+					.describe("Tag names. TickTick lowercases them on the server."),
 			},
 			async (input) => {
 				try {
@@ -247,7 +303,7 @@ export class TickTickMCP extends McpAgent<Env, Record<string, never>, Props> {
 
 		this.server.tool(
 			"update_task",
-			"Update fields on an existing TickTick task. The TickTick API requires both id and projectId in the body — this tool injects them from the path args.",
+			"Update fields on an existing TickTick task. Only the fields you pass are changed — the tool GETs the current task and merges your patch on top, so omitting `isAllDay`, `reminders`, `tags`, etc. leaves them intact. To explicitly clear a list field, pass `[]`.",
 			{
 				projectId: z.string().describe("Current project id of the task."),
 				taskId: z.string().describe("Task id to update."),
@@ -263,15 +319,22 @@ export class TickTickMCP extends McpAgent<Env, Record<string, never>, Props> {
 				priority: priority.optional(),
 				sortOrder: z.number().int().optional(),
 				items: z.array(checklistItemSchema).optional(),
+				tags: z
+					.array(z.string())
+					.optional()
+					.describe(
+						"Replaces the tag set on the task. Pass `[]` to clear all tags; omit to leave them untouched.",
+					),
 			},
-			async ({ projectId, taskId, ...rest }) => {
+			async ({ projectId, taskId, ...patch }) => {
 				try {
-					const body = {
-						...(rest as Record<string, unknown>),
-						id: taskId,
-						projectId,
-					} as Parameters<TickTickClient["updateTask"]>[1];
-					return jsonText(await this.client().updateTask(taskId, body));
+					return jsonText(
+						await this.client().updateTask(
+							taskId,
+							projectId,
+							patch as Partial<Parameters<TickTickClient["createTask"]>[0]>,
+						),
+					);
 				} catch (err) {
 					return errorText(err);
 				}
@@ -317,6 +380,116 @@ export class TickTickMCP extends McpAgent<Env, Record<string, never>, Props> {
 				} catch (err) {
 					return errorText(err);
 				}
+			},
+		);
+
+		// ── Bulk ─────────────────────────────────────────────────────────────────
+		// All bulk tools fan out via Promise.allSettled so one bad item never aborts
+		// the batch. The response is the same shape across the three tools so the
+		// model can write one branch of handling logic.
+		this.server.tool(
+			"bulk_create_tasks",
+			"Create many TickTick tasks in a single MCP round-trip. Each task in `tasks[]` is created independently and in parallel against the TickTick API; failures are reported per-item without aborting the rest. Use this when migrating from another todo app or seeding a project.",
+			{
+				tasks: z
+					.array(z.object(taskCreateFields))
+					.min(1)
+					.describe("Tasks to create. Same fields as create_task."),
+			},
+			async ({ tasks }) => {
+				const client = this.client();
+				const settled = await Promise.allSettled(
+					tasks.map((t) =>
+						client.createTask(t as Parameters<TickTickClient["createTask"]>[0]),
+					),
+				);
+				const results = settled.map((r, i) =>
+					r.status === "fulfilled"
+						? { ok: true as const, task: r.value }
+						: { ok: false as const, input: tasks[i], error: summarizeError(r.reason) },
+				);
+				return jsonText({
+					ok: results.filter((r) => r.ok).length,
+					failed: results.filter((r) => !r.ok).length,
+					results,
+				});
+			},
+		);
+
+		this.server.tool(
+			"bulk_update_tasks",
+			"Apply many task updates in a single MCP round-trip. Each entry runs through the same merge-safe path as update_task. Failures are reported per-item.",
+			{
+				updates: z
+					.array(
+						z.object({
+							taskId: z.string(),
+							projectId: z.string(),
+							patch: z.object(taskPatchFields),
+						}),
+					)
+					.min(1),
+			},
+			async ({ updates }) => {
+				const client = this.client();
+				const settled = await Promise.allSettled(
+					updates.map((u) =>
+						client.updateTask(
+							u.taskId,
+							u.projectId,
+							u.patch as Partial<Parameters<TickTickClient["createTask"]>[0]>,
+						),
+					),
+				);
+				const results = settled.map((r, i) =>
+					r.status === "fulfilled"
+						? { ok: true as const, task: r.value }
+						: {
+								ok: false as const,
+								input: updates[i],
+								error: summarizeError(r.reason),
+							},
+				);
+				return jsonText({
+					ok: results.filter((r) => r.ok).length,
+					failed: results.filter((r) => !r.ok).length,
+					results,
+				});
+			},
+		);
+
+		this.server.tool(
+			"bulk_delete_tasks",
+			"Delete many TickTick tasks in a single MCP round-trip. Irreversible. Failures are reported per-item without aborting the rest.",
+			{
+				items: z
+					.array(
+						z.object({
+							taskId: z.string(),
+							projectId: z.string(),
+						}),
+					)
+					.min(1),
+			},
+			async ({ items }) => {
+				const client = this.client();
+				const settled = await Promise.allSettled(
+					items.map((i) => client.deleteTask(i.projectId, i.taskId)),
+				);
+				const results = settled.map((r, i) =>
+					r.status === "fulfilled"
+						? { ok: true as const, taskId: items[i].taskId }
+						: {
+								ok: false as const,
+								input: items[i],
+								error: summarizeError(r.reason),
+							},
+				);
+				return jsonText({
+					ok: results.filter((r) => r.ok).length,
+					failed: results.filter((r) => !r.ok).length,
+					results,
+				});
 			},
 		);
 	}

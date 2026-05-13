@@ -8,7 +8,8 @@ What this repo actually contributes:
 
 - TickTick OAuth 2.0 client (HTTP-Basic auth, `tasks:read tasks:write` scope) — `src/ticktick-handler.ts`
 - A typed TickTick Open API client — `src/clients/ticktick.ts`
-- 10 MCP tools for project + task CRUD — `src/index.ts`
+- 13 MCP tools for project + task CRUD (including bulk ops) — `src/index.ts`
+- Merge-safe `update_*` semantics so partial patches don't clobber omitted fields
 - Single-account owner lock via SHA-256 of the access token (~15 lines)
 - The wrangler config to glue it together
 
@@ -20,16 +21,23 @@ That's it. If you remove those, you're left with the Cloudflare template.
 |---|---|
 | `list_projects` | List all projects (lists), including Inbox |
 | `get_project` | Get a project + its tasks + kanban columns |
-| `create_project` | Create a new list |
-| `update_project` | Rename / recolor / change view mode |
+| `create_project` | Create a new list (optionally inside a folder via `groupId`) |
+| `update_project` | Rename / recolor / change view mode / move between folders |
 | `delete_project` | Delete a list (irreversible) |
 | `get_task` | Get a single task |
 | `create_task` | Create a task (defaults to Inbox if no `projectId`) |
-| `update_task` | Update fields on a task |
+| `update_task` | Patch fields on a task — merge-safe |
 | `complete_task` | Mark a task complete |
 | `delete_task` | Delete a task |
+| `bulk_create_tasks` | Create many tasks in one round-trip (parallel fan-out, per-item failures) |
+| `bulk_update_tasks` | Apply many merge-safe patches in one round-trip |
+| `bulk_delete_tasks` | Delete many tasks in one round-trip |
 
-The TickTick Open API only exposes active tasks — there's no documented endpoint for searching completed tasks, habits, focus sessions, or the v2-only features. If you need those, see [karbassi/mcp-ticktick](https://github.com/karbassi/mcp-ticktick) (stdio, local only).
+**Merge-safe updates.** TickTick's `POST /task/{id}` and `POST /project/{id}` are *replace*-semantics, not patch-semantics — anything you omit from the body gets reset to the API default. To paper over that, `update_task`, `update_project`, and `bulk_update_tasks` GET the current record first, shallow-merge your patch on top, then POST the full object. To explicitly clear a list field (`tags`, `items`, `reminders`), pass `[]`; to leave it alone, omit it.
+
+**Folders / groups.** Projects can be nested in folders via the `groupId` field. The TickTick v1 API doesn't expose a folder-CRUD endpoint, so folders themselves must be created in the TickTick app — call `list_projects` to discover existing `groupId` values, then pass one to `create_project` or `update_project` to nest.
+
+The TickTick Open API only exposes active tasks — there's no documented endpoint for searching completed tasks, habits, focus sessions, smart lists, or other v2-only features. v2 requires session-cookie auth, which we deliberately don't bolt on. If you need habits/filters, run a separate v2-based MCP server locally and let Claude use both.
 
 ## Deploy your own
 
